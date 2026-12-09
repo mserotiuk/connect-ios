@@ -9,7 +9,6 @@
 
 import SwiftUI
 import os
-import WidgetKit
 
 extension UUID: @retroactive Identifiable {
     public var id: UUID { self }
@@ -18,8 +17,6 @@ extension UUID: @retroactive Identifiable {
 struct DevicesView: View {
     @Environment(AppState.self) private var appState
     @Environment(NetworkMonitor.self) private var networkMonitor
-    @State private var deviceStats: [String: DeviceStats] = [:]
-    @State private var isLoadingStats = false
     @State private var selectedDeviceForSnapshot: Device?
     @State private var selectedDeviceForSettings: Device?
     @State private var qrScannerTrigger: UUID?
@@ -51,7 +48,7 @@ struct DevicesView: View {
                             ForEach(appState.devices) { device in
                                 DeviceRow(
                                     device: device,
-                                    stats: deviceStats[device.dongleId],
+                                    stats: appState.deviceStats[device.dongleId],
                                     onSnapshotTapped: {
                                         selectedDeviceForSnapshot = device
                                     },
@@ -74,7 +71,6 @@ struct DevicesView: View {
                 .refreshable {
                     HapticManager.refresh()
                     await appState.loadDevices()
-                    // loadAllStats() is called automatically by .task(id:) when devices update
                 }
             }
             .navigationTitle("Devices")
@@ -101,9 +97,6 @@ struct DevicesView: View {
                 }
             } message: {
                 Text("You need an active internet connection to pair new devices. Please check your network settings and try again.")
-            }
-            .task(id: appState.devices.map(\.dongleId)) {
-                await loadAllStats()
             }
             .onChange(of: appState.error?.localizedDescription) { _, newDescription in
                 if newDescription != nil && !hasUserDismissedError {
@@ -136,9 +129,7 @@ struct DevicesView: View {
                 device: device,
                 apiClient: appState.apiClient,
                 onDeviceUnpaired: {
-                    // Remove unpaired device from widget data
-                    WidgetDataStore.removeDeviceData(for: device.dongleId)
-                    WidgetCenter.shared.reloadAllTimelines()
+                    appState.removeUnpairedDevice(device.dongleId)
 
                     Task {
                         await appState.loadDevices()
@@ -162,64 +153,6 @@ struct DevicesView: View {
             .environment(appState)
             .environment(networkMonitor)
         }
-    }
-
-    @MainActor
-    private func loadAllStats() async {
-        guard !appState.devices.isEmpty else {
-            deviceStats = [:]
-            return
-        }
-        isLoadingStats = true
-
-        // Clean up widget data for devices that no longer exist (e.g., unpaired elsewhere)
-        let currentDeviceIds = Set(appState.devices.map { $0.dongleId })
-        let widgetDeviceIds = Set(WidgetDataStore.getAllDevices().keys)
-        for staleId in widgetDeviceIds.subtracting(currentDeviceIds) {
-            WidgetDataStore.removeDeviceData(for: staleId)
-        }
-
-        await withTaskGroup(of: (String, DeviceStats?).self) { group in
-            for device in appState.devices {
-                // Fetch stats for all devices (including read-only)
-                group.addTask {
-                    do {
-                        let stats = try await appState.apiClient.fetchDeviceStats(dongleId: device.dongleId)
-                        return (device.dongleId, stats)
-                    } catch {
-                        await Logger.data.error("Failed to fetch stats for device", error: error)
-                        return (device.dongleId, nil)
-                    }
-                }
-            }
-
-            for await (dongleId, stats) in group {
-                if let stats = stats {
-                    deviceStats[dongleId] = stats
-
-                    // Save to shared container for widget
-                    if let device = appState.devices.first(where: { $0.dongleId == dongleId }) {
-                        let widgetData = WidgetDeviceData(
-                            dongleId: dongleId,
-                            displayName: device.displayName,
-                            distance: stats.all.distance,
-                            drives: stats.all.routes,
-                            hours: stats.all.hours
-                        )
-                        WidgetDataStore.saveDeviceData(widgetData)
-                    }
-                }
-            }
-        }
-
-        // Save distance unit preference for widget and mark as logged in
-        WidgetDataStore.saveDistanceUnit(appState.distanceUnit.rawValue)
-        WidgetDataStore.setLoggedIn(true)
-
-        // Reload all widgets after saving data
-        WidgetCenter.shared.reloadAllTimelines()
-
-        isLoadingStats = false
     }
 
     @ViewBuilder

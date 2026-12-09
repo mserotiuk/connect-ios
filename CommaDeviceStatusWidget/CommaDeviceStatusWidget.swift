@@ -21,77 +21,29 @@ struct Provider: AppIntentTimelineProvider {
     }
 
     func snapshot(for configuration: DeviceSelectionIntent, in context: Context) async -> DeviceStatsEntry {
-        // Return placeholder data for preview
-        return DeviceStatsEntry(
-            date: Date(),
-            deviceName: configuration.selectedDevice?.displayName ?? "comma 3X",
-            distance: "69,000 mi",
-            drives: "420",
-            hours: "670h",
-            configuration: configuration
-        )
+        if context.isPreview { return placeholder(in: context) }
+        return entry(for: configuration, date: Date())
     }
 
     func timeline(for configuration: DeviceSelectionIntent, in context: Context) async -> Timeline<DeviceStatsEntry> {
-        var entries: [DeviceStatsEntry] = []
-        let currentDate = Date()
+        let date = Date()
+        let nextUpdate = date.addingTimeInterval(30 * 60)
+        return Timeline(entries: [entry(for: configuration, date: date)], policy: .after(nextUpdate))
+    }
 
-        // Check if user is logged in first
-        guard WidgetDataStore.isLoggedIn() else {
-            // User is logged out - show empty state
-            let entry = DeviceStatsEntry(
-                date: currentDate,
-                deviceName: "No device",
-                distance: "—",
-                drives: "—",
-                hours: "—",
-                configuration: configuration,
-                hasData: false
-            )
-            entries.append(entry)
-            let nextUpdate = Calendar.current.date(byAdding: .minute, value: 30, to: currentDate)!
-            return Timeline(entries: entries, policy: .after(nextUpdate))
+    private func entry(for configuration: DeviceSelectionIntent, date: Date) -> DeviceStatsEntry {
+        let data: WidgetDeviceData?
+        if !WidgetDataStore.isLoggedIn() {
+            data = nil
+        } else if let id = configuration.selectedDevice?.id, id != DeviceEntity.unavailable.id {
+            data = WidgetDataStore.getDeviceData(for: id)
+        } else {
+            data = WidgetDataStore.getAllDevices().keys.min().flatMap { WidgetDataStore.getDeviceData(for: $0) }
         }
 
-        // Get device data from shared storage
-        let dongleId = configuration.selectedDevice?.id
-        let deviceData: WidgetDeviceData?
-
-        if let id = dongleId {
-            deviceData = WidgetDataStore.getDeviceData(for: id)
-        } else {
-            // Use first available device
-            let allDevices = WidgetDataStore.getAllDevices()
-            if let firstId = allDevices.keys.first {
-                deviceData = WidgetDataStore.getDeviceData(for: firstId)
-            } else {
-                deviceData = nil
-            }
-        }
-
-        let entry: DeviceStatsEntry
-        if let data = deviceData {
-            // Get user's distance unit preference
-            let distanceUnitStr = WidgetDataStore.getDistanceUnit()
-            let distanceUnit: DistanceUnit = distanceUnitStr == "kilometers" ? .kilometers : .miles
-
-            // Format the data
-            let distanceStr = data.distance.formatDistance(unit: distanceUnit)
-            let drivesStr = "\(data.drives)"
-            let hoursStr = "\(data.hours)h"
-
-            entry = DeviceStatsEntry(
-                date: currentDate,
-                deviceName: data.displayName,
-                distance: distanceStr,
-                drives: drivesStr,
-                hours: hoursStr,
-                configuration: configuration
-            )
-        } else {
-            // No data available - user may be logged out or no devices paired
-            entry = DeviceStatsEntry(
-                date: currentDate,
+        guard let data else {
+            return DeviceStatsEntry(
+                date: date,
                 deviceName: "No device",
                 distance: "—",
                 drives: "—",
@@ -101,11 +53,15 @@ struct Provider: AppIntentTimelineProvider {
             )
         }
 
-        entries.append(entry)
-
-        // Update every 30 minutes
-        let nextUpdate = Calendar.current.date(byAdding: .minute, value: 30, to: currentDate)!
-        return Timeline(entries: entries, policy: .after(nextUpdate))
+        let unit: DistanceUnit = WidgetDataStore.getDistanceUnit() == "kilometers" ? .kilometers : .miles
+        return DeviceStatsEntry(
+            date: date,
+            deviceName: data.displayName,
+            distance: data.distance.formatDistance(unit: unit),
+            drives: "\(data.drives)",
+            hours: "\(data.hours)h",
+            configuration: configuration
+        )
     }
 }
 

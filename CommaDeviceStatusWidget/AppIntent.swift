@@ -25,6 +25,8 @@ struct DeviceSelectionIntent: WidgetConfigurationIntent {
 }
 
 struct DeviceEntity: AppEntity {
+    static let unavailable = DeviceEntity(id: "placeholder", displayName: "No devices yet")
+
     let id: String
     let displayName: String
 
@@ -38,10 +40,10 @@ struct DeviceEntity: AppEntity {
 
 struct DeviceEntityQuery: EntityQuery {
     func entities(for identifiers: [String]) async throws -> [DeviceEntity] {
-        let allDevices = WidgetDataStore.getAllDevices()
+        let allDevices = availableDevices
         guard !allDevices.isEmpty else {
             // No devices available yet - return placeholder
-            return [DeviceEntity(id: "placeholder", displayName: "No devices yet")]
+            return [DeviceEntity.unavailable]
         }
         return identifiers.compactMap { id in
             guard let name = allDevices[id] else { return nil }
@@ -50,20 +52,24 @@ struct DeviceEntityQuery: EntityQuery {
     }
 
     func suggestedEntities() async throws -> [DeviceEntity] {
-        let allDevices = WidgetDataStore.getAllDevices()
+        let allDevices = availableDevices
         guard !allDevices.isEmpty else {
             // No devices available yet - return placeholder
-            return [DeviceEntity(id: "placeholder", displayName: "No devices yet")]
+            return [DeviceEntity.unavailable]
         }
         return allDevices.map { DeviceEntity(id: $0.key, displayName: $0.value) }
     }
 
     func defaultResult() async -> DeviceEntity? {
-        let allDevices = WidgetDataStore.getAllDevices()
-        guard let first = allDevices.first else {
+        let allDevices = availableDevices
+        guard let id = allDevices.keys.min(), let name = allDevices[id] else {
             // No devices available yet - return placeholder
-            return DeviceEntity(id: "placeholder", displayName: "No devices yet")
+            return .unavailable
         }
-        return DeviceEntity(id: first.key, displayName: first.value)
+        return DeviceEntity(id: id, displayName: name)
+    }
+
+    private var availableDevices: [String: String] {
+        WidgetDataStore.isLoggedIn() ? WidgetDataStore.getAllDevices() : [:]
     }
 }
