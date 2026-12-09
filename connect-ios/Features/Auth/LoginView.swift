@@ -18,6 +18,7 @@ struct LoginView: View {
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var showingError = false
+    @State private var showingTokenSignIn = false
 
     var body: some View {
         ZStack {
@@ -29,7 +30,7 @@ struct LoginView: View {
                 // Top section with logo
                 VStack(spacing: 20) {
                     Spacer()
-                        .frame(height: 80)
+                        .frame(height: 40)
 
                     Image("comma-ai-logo")
                         .resizable()
@@ -47,7 +48,7 @@ struct LoginView: View {
                         .padding(.top, 4)
 
                     Spacer()
-                        .frame(height: 60)
+                        .frame(height: 30)
                 }
 
                 // OAuth Provider Buttons
@@ -122,6 +123,19 @@ struct LoginView: View {
                         .foregroundStyle(.black)
                     }
                     .disabled(isLoading)
+
+                    Button {
+                        HapticManager.buttonPress()
+                        showingTokenSignIn = true
+                    } label: {
+                        Label("Sign in with token", systemImage: "key")
+                            .font(.system(size: 17, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 56)
+                            .background(.white, in: RoundedRectangle(cornerRadius: 28))
+                            .foregroundStyle(.black)
+                    }
+                    .disabled(isLoading)
                 }
                 .padding(.horizontal, 32)
 
@@ -132,7 +146,7 @@ struct LoginView: View {
                 }
 
                 Spacer()
-                    .frame(height: 40)
+                    .frame(height: 24)
 
                 // Divider
                 HStack(spacing: 12) {
@@ -149,7 +163,7 @@ struct LoginView: View {
                 .padding(.horizontal, 32)
 
                 Spacer()
-                    .frame(height: 40)
+                    .frame(height: 24)
 
                 // Demo Mode Button
                 Button {
@@ -204,6 +218,9 @@ struct LoginView: View {
                 .disabled(isLoading)
                 .padding(.bottom, 40)
             }
+        }
+        .sheet(isPresented: $showingTokenSignIn) {
+            TokenSignInSheet { dismiss() }
         }
         .alert("Authentication Error", isPresented: $showingError) {
             Button("OK", role: .cancel) {}
@@ -373,6 +390,99 @@ struct LoginView: View {
                 errorMessage = "Failed to login with demo account: \(error.localizedDescription)"
                 showingError = true
             }
+        }
+    }
+}
+
+private struct TokenSignInSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(AppState.self) private var appState
+
+    @State private var token = ""
+    @State private var errorMessage: String?
+    @State private var isSigningIn = false
+
+    let onSignIn: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    SecureField("Comma JWT", text: $token)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .disabled(isSigningIn)
+
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .foregroundStyle(.red)
+                    }
+
+                    if isSigningIn {
+                        ProgressView("Checking token…")
+                    }
+                } footer: {
+                    Text("Get a token at [jwt.comma.ai](https://jwt.comma.ai).")
+                }
+            }
+            .navigationTitle("Sign in with token")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .disabled(isSigningIn)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Sign In") {
+                        Task { await signIn() }
+                    }
+                    .disabled(token.isEmpty || isSigningIn)
+                }
+            }
+        }
+        .interactiveDismissDisabled(isSigningIn)
+    }
+
+    @MainActor
+    private func signIn() async {
+        guard !isSigningIn else { return }
+
+        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedToken.split(separator: ".").count == 3,
+              let parsedToken = try? JWTToken(token: trimmedToken),
+              parsedToken.expirationDate != nil else {
+            errorMessage = "Enter a valid comma JWT."
+            return
+        }
+        guard !parsedToken.isExpired else {
+            errorMessage = "This token has expired. Get a new token and try again."
+            return
+        }
+
+        errorMessage = nil
+        isSigningIn = true
+        defer { isSigningIn = false }
+
+        let client = ProductionAPIClient(authToken: trimmedToken)
+        do {
+            let profile = try await client.getProfile()
+            try AuthService.shared.login(withToken: trimmedToken)
+            AuthService.shared.setProfile(profile)
+            client.setUnauthorizedHandler { [weak appState] in
+                DispatchQueue.main.async {
+                    appState?.handleUnauthorized()
+                }
+            }
+            appState.apiClient = client
+            token = ""
+            HapticManager.actionSuccess()
+            onSignIn()
+        } catch APIError.unauthorized {
+            HapticManager.actionError()
+            errorMessage = "Comma rejected this token. Get a new token and try again."
+        } catch {
+            HapticManager.actionError()
+            errorMessage = "Could not sign in with this token. Try again."
         }
     }
 }

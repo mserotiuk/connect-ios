@@ -51,17 +51,9 @@ final class AuthService {
     }
 
     func login(withToken token: String) throws {
+        try KeychainHelper.shared.save(token, forKey: keychainKey)
         currentToken = token
         isAuthenticated = true
-
-        if let payload = try? JWTHelper.parseToken(token) {
-            let identity = payload["identity"] ?? payload["sub"] ?? "unknown"
-            let exp = payload["exp"] ?? "unknown"
-            Logger.auth.debug("Login token identity: \(identity), exp: \(exp)")
-        }
-
-        // Save to keychain
-        try KeychainHelper.shared.save(token, forKey: keychainKey)
     }
 
     func logout() {
