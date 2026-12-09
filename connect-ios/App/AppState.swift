@@ -29,6 +29,7 @@ final class AppState {
     // App state
     var selectedDeviceId: String?
     var devices: [Device] = []
+    private(set) var deviceStats: [String: DeviceStats] = [:]
     var routes: [Route] = []
     var isLoadingDevices = false
     var isLoadingRoutes = false
@@ -96,6 +97,9 @@ final class AppState {
                     }
                 }
             }
+        } else {
+            WidgetDataStore.clearSession()
+            WidgetCenter.shared.reloadAllTimelines()
         }
     }
 
@@ -117,8 +121,15 @@ final class AppState {
 
     /// Clears all user-specific data from memory and persistence
     private func clearUserData() {
+        loadDevicesTask?.cancel()
+        loadDevicesTask = nil
+        deviceStatsTask?.cancel()
+        deviceStatsTask = nil
+        isLoadingDevices = false
+
         // Clear in-memory state
         devices = []
+        deviceStats = [:]
         routes = []
         selectedDeviceId = nil
         error = nil
@@ -128,8 +139,7 @@ final class AppState {
         UserDefaults.standard.removeObject(forKey: "selected_device_id")
 
         // Clear widget data for all devices and mark as logged out
-        WidgetDataStore.removeAllDeviceData()
-        WidgetDataStore.setLoggedIn(false)
+        WidgetDataStore.clearSession()
         WidgetCenter.shared.reloadAllTimelines()
 
         // Don't switch to demo client on logout - user may log back in with real account
@@ -139,9 +149,12 @@ final class AppState {
     // MARK: - Devices
 
     private var loadDevicesTask: Task<Void, Never>?
+    private var deviceStatsTask: Task<Void, Never>?
 
     @MainActor
     func loadDevices() async {
+        guard isAuthenticated else { return }
+
         // If already loading, wait for that task to complete instead of starting a new one
         if let existingTask = loadDevicesTask {
             Logger.data.info("⏳ loadDevices() already in progress, waiting...")
@@ -152,11 +165,20 @@ final class AppState {
         Logger.data.debug("Loading devices (authenticated: \(authService.isAuthenticated))")
 
         let task = Task { @MainActor in
+            guard !Task.isCancelled else { return }
             isLoadingDevices = true
             error = nil
+            defer {
+                if !Task.isCancelled {
+                    loadDevicesTask = nil
+                    isLoadingDevices = false
+                }
+            }
 
             do {
-                devices = try await apiClient.listDevices()
+                let latestDevices = try await apiClient.listDevices()
+                guard !Task.isCancelled, isAuthenticated else { return }
+                devices = latestDevices
                 Logger.data.debug("Loaded \(devices.count) devices")
 
                 // Check if currently selected device still exists
@@ -178,7 +200,9 @@ final class AppState {
                 } else {
                     Logger.data.debug("Device already selected: \(selectedDeviceId ?? "none")")
                 }
+                refreshDeviceStats()
             } catch {
+                guard !Task.isCancelled, isAuthenticated else { return }
                 // Don't show error banner for permission denied or cancellation errors
                 if !error.isPermissionDenied && !error.isCancellationError {
                     self.error = error
@@ -189,13 +213,74 @@ final class AppState {
                 }
             }
 
-            isLoadingDevices = false
             Logger.data.debug("Finished loading devices: \(devices.count) found")
         }
 
         loadDevicesTask = task
         await task.value
-        loadDevicesTask = nil
+    }
+
+    @MainActor
+    private func refreshDeviceStats() {
+        deviceStatsTask?.cancel()
+        let currentIds = Set(devices.map(\.dongleId))
+        deviceStats = deviceStats.filter { currentIds.contains($0.key) }
+
+        let removedIds = Set(WidgetDataStore.getAllDevices().keys).subtracting(currentIds)
+        for id in removedIds {
+            WidgetDataStore.removeDeviceData(for: id)
+        }
+        if !removedIds.isEmpty {
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+
+        deviceStatsTask = Task { @MainActor in
+            await withTaskGroup(of: (String, DeviceStats?).self) { group in
+                for id in currentIds {
+                    group.addTask {
+                        do {
+                            return (id, try await self.apiClient.fetchDeviceStats(dongleId: id))
+                        } catch {
+                            if !Task.isCancelled {
+                                await Logger.data.error("Failed to fetch stats for device", error: error)
+                            }
+                            return (id, nil)
+                        }
+                    }
+                }
+
+                for await (id, stats) in group {
+                    guard !Task.isCancelled, isAuthenticated else { return }
+                    if let stats, let device = devices.first(where: { $0.dongleId == id }) {
+                        deviceStats[id] = stats
+                        saveWidgetData(for: device, stats: stats)
+                    }
+                }
+            }
+
+            guard !Task.isCancelled, isAuthenticated else { return }
+            WidgetDataStore.saveDistanceUnit(distanceUnit.rawValue)
+            WidgetDataStore.setLoggedIn(true)
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+    }
+
+    private func saveWidgetData(for device: Device, stats: DeviceStats) {
+        WidgetDataStore.saveDeviceData(WidgetDeviceData(
+            dongleId: device.dongleId,
+            displayName: device.displayName,
+            distance: stats.all.distance,
+            drives: stats.all.routes,
+            hours: stats.all.hours
+        ))
+    }
+
+    @MainActor
+    func removeUnpairedDevice(_ dongleId: String) {
+        devices.removeAll { $0.dongleId == dongleId }
+        deviceStats.removeValue(forKey: dongleId)
+        WidgetDataStore.removeDeviceData(for: dongleId)
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     @MainActor
@@ -209,6 +294,10 @@ final class AppState {
     func updateDevice(_ updatedDevice: Device) {
         if let index = devices.firstIndex(where: { $0.dongleId == updatedDevice.dongleId }) {
             devices[index] = updatedDevice
+            if let stats = deviceStats[updatedDevice.dongleId] {
+                saveWidgetData(for: updatedDevice, stats: stats)
+                WidgetCenter.shared.reloadAllTimelines()
+            }
         }
     }
     var selectedDevice: Device? {
@@ -638,9 +727,6 @@ final class AppState {
         if savedDays > 0 {
             timeFilterDays = savedDays
         }
-
-        // Sync distance unit to shared container for widget
-        WidgetDataStore.saveDistanceUnit(distanceUnit.rawValue)
     }
 
     private func loadSelectedDevice() {

@@ -27,10 +27,18 @@ struct WidgetDeviceData: Codable {
 }
 
 struct WidgetDataStore {
-    static let appGroupIdentifier = "group.ai.comma.connect"
-    static let widgetDataKey = "widgetDeviceData"
-    static let distanceUnitKey = "distance_unit"
-    static let isLoggedInKey = "widget_is_logged_in"
+    private static let upstreamAppGroup = "group.ai.comma.connect"
+    private static let appGroupIdentifier: String = {
+        guard let group = Bundle.main.object(forInfoDictionaryKey: "StoreAppGroup") as? String,
+              !group.isEmpty else { return upstreamAppGroup }
+        return group
+    }()
+
+    // The store signing profile shares this group with other apps.
+    private static let keyPrefix = appGroupIdentifier == upstreamAppGroup ? "" : "com.mserotiuk.phone.comma-connect."
+    private static let deviceKeyPrefix = keyPrefix + "widgetDeviceData_"
+    private static let distanceUnitKey = keyPrefix + "distance_unit"
+    private static let isLoggedInKey = keyPrefix + "widget_is_logged_in"
 
     private static var sharedDefaults: UserDefaults? {
         UserDefaults(suiteName: appGroupIdentifier)
@@ -41,7 +49,7 @@ struct WidgetDataStore {
         guard let defaults = sharedDefaults else { return }
 
         if let encoded = try? JSONEncoder().encode(data) {
-            defaults.set(encoded, forKey: "\(widgetDataKey)_\(data.dongleId)")
+            defaults.set(encoded, forKey: deviceKeyPrefix + data.dongleId)
             defaults.synchronize() // Force sync
         }
     }
@@ -49,7 +57,7 @@ struct WidgetDataStore {
     // Get device data for widget
     static func getDeviceData(for dongleId: String) -> WidgetDeviceData? {
         guard let defaults = sharedDefaults,
-              let data = defaults.data(forKey: "\(widgetDataKey)_\(dongleId)"),
+              let data = defaults.data(forKey: deviceKeyPrefix + dongleId),
               let decoded = try? JSONDecoder().decode(WidgetDeviceData.self, from: data) else {
             return nil
         }
@@ -61,11 +69,8 @@ struct WidgetDataStore {
         guard let defaults = sharedDefaults else { return [:] }
 
         var devices: [String: String] = [:]
-        let allKeys = Array(defaults.dictionaryRepresentation().keys)
-        let matchingKeys = allKeys.filter { $0.hasPrefix(widgetDataKey) }
-
-        for key in matchingKeys {
-            let dongleId = key.replacingOccurrences(of: "\(widgetDataKey)_", with: "")
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(deviceKeyPrefix) {
+            let dongleId = String(key.dropFirst(deviceKeyPrefix.count))
             if let data = getDeviceData(for: dongleId) {
                 devices[dongleId] = data.displayName
             }
@@ -92,15 +97,15 @@ struct WidgetDataStore {
     // Remove device data for widget (used when device is unpaired)
     static func removeDeviceData(for dongleId: String) {
         guard let defaults = sharedDefaults else { return }
-        defaults.removeObject(forKey: "\(widgetDataKey)_\(dongleId)")
+        defaults.removeObject(forKey: deviceKeyPrefix + dongleId)
         defaults.synchronize()
     }
 
-    // Remove all device data (used on logout)
-    static func removeAllDeviceData() {
+    static func clearSession() {
         guard let defaults = sharedDefaults else { return }
-        let allKeys = Array(defaults.dictionaryRepresentation().keys)
-        for key in allKeys where key.hasPrefix(widgetDataKey) {
+        defaults.removeObject(forKey: isLoggedInKey)
+        defaults.removeObject(forKey: distanceUnitKey)
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(deviceKeyPrefix) {
             defaults.removeObject(forKey: key)
         }
         defaults.synchronize()
