@@ -13,12 +13,14 @@ final class ProductionAPIClient: APIClient {
     private var authToken: String?
     private var onUnauthorized: (() -> Void)?
 
-    init() {}
+    init(authToken: String? = nil) {
+        self.authToken = authToken
+    }
 
     func setAuthToken(_ token: String) {
         self.authToken = token
         if let expiration = try? JWTHelper.getExpirationDate(from: token) {
-            Logger.auth.debug("Stored auth token (prefix: \(Logger.redact(token: token))) expiring at \(expiration)")
+            Logger.auth.debug("Stored auth token expiring at \(expiration)")
         } else {
             Logger.auth.debug("Stored auth token (unable to parse expiration)")
         }
